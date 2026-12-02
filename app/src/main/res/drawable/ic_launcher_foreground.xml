@@ -1,0 +1,32 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer lynx/cat head silhouette -->
+    <path
+        android:fillColor="#FFB74D"
+        android:pathData="M30,27 L41,40 L67,40 L78,27 L80,55 L68,77 L54,84 L40,77 L28,55 Z" />
+    <!-- Inner dark mask -->
+    <path
+        android:fillColor="#11141E"
+        android:pathData="M34,34 L42,44 L66,44 L74,34 L75,54 L65,73 L54,79 L43,73 L33,54 Z" />
+    <!-- Left glowing cyan eye -->
+    <path
+        android:fillColor="#5CE1E6"
+        android:pathData="M38,53 L49,55 L46,60 L39,58 Z" />
+    <!-- Right glowing cyan eye -->
+    <path
+        android:fillColor="#5CE1E6"
+        android:pathData="M70,53 L59,55 L62,60 L69,58 Z" />
+    <!-- Nose / hash diamond -->
+    <path
+        android:fillColor="#FFB74D"
+        android:pathData="M54,62 L58,66 L54,70 L50,66 Z" />
+    <!-- Whisker / hex accent lines -->
+    <path
+        android:strokeColor="#FFB74D"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round"
+        android:pathData="M24,57 L32,59 M25,64 L33,64 M84,57 L76,59 M83,64 L75,64" />
+</vector>

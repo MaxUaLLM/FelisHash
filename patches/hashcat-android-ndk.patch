@@ -1,0 +1,360 @@
+diff --git i/OpenCL/shared.cl w/OpenCL/shared.cl
+index ef06f85..098988d 100644
+--- i/OpenCL/shared.cl
++++ w/OpenCL/shared.cl
+@@ -100,11 +100,23 @@ KERNEL_FQ KERNEL_FA void gpu_decompress (KERN_ATTR_GPU_DECOMPRESS)
+ 
+   if (gid >= gid_max) return;
+ 
+-  pw_t pw;
++  const u32 off = pws_idx[gid].off;
++  const u32 cnt = pws_idx[gid].cnt;
++  const u32 len = pws_idx[gid].len;
+ 
+-  gpu_decompress_entry (pws_idx, pws_comp, &pw, gid);
++  GLOBAL_AS pw_t *dst = &pws_buf[gid];
+ 
+-  pws_buf[gid] = pw;
++  for (u32 i = 0; i < cnt; i++)
++  {
++    dst->i[i] = pws_comp[off + i];
++  }
++
++  for (u32 i = cnt; i < 64; i++)
++  {
++    dst->i[i] = 0;
++  }
++
++  dst->pw_len = len;
+ }
+ 
+ KERNEL_FQ KERNEL_FA void gpu_memset (KERN_ATTR_GPU_MEMSET)
+diff --git i/src/Makefile w/src/Makefile
+index 76927d1..f32d74c 100644
+--- i/src/Makefile
++++ w/src/Makefile
+@@ -662,12 +662,20 @@ CCFLAGS                 := -std=gnu99
+ ifeq ($(UNAME),Android)
+ CFLAGS_NATIVE           := $(CFLAGS)
+ CFLAGS_NATIVE           += -D__ANDROID__
++CFLAGS_NATIVE           += -DSSE2NEON_SUPPRESS_WARNINGS
++CFLAGS_NATIVE           += -I$(DEPS_SSE2NEON)
+ LFLAGS_NATIVE           := $(LFLAGS)
++ifeq ($(ANDROID_NDK),1)
++LFLAGS_NATIVE           += -ldl
++LFLAGS_NATIVE           += -lm
++LFLAGS_NATIVE           += -Wl,-z,max-page-size=16384
++else
+ LFLAGS_NATIVE           += -lpthread
+ LFLAGS_NATIVE           += -ldl
+ LFLAGS_NATIVE           += -lrt
+ LFLAGS_NATIVE           += -lm
+ LFLAGS_NATIVE           += -L$(PREFIX)/lib
++endif
+ $(info Android environment detected.)
+ else ifeq ($(UNAME),Linux)
+ CFLAGS_NATIVE           := $(CFLAGS)
+@@ -1221,12 +1229,20 @@ else ifeq ($(FORMAT_NATIVE),PE)
+ LFLAGS_FRONTEND_NATIVE  :=
+ LFLAGS_PLUGIN_NATIVE    :=
+ else
++ifeq ($(ANDROID_NDK),1)
++LFLAGS_FRONTEND_NATIVE  := -Wl,-rpath,'$$ORIGIN'
++LFLAGS_PLUGIN_NATIVE    := -Wl,-rpath,'$$ORIGIN/..'
++else
+ LFLAGS_FRONTEND_NATIVE  := -Wl,-rpath,'$$ORIGIN' -Wl,-rpath,$(LIBRARY_FOLDER) -Wl,-z,origin
+ LFLAGS_PLUGIN_NATIVE    := -Wl,-rpath,'$$ORIGIN/..' -Wl,-rpath,$(LIBRARY_FOLDER) -Wl,-z,origin
++endif
+ ## A plugin is a shared object too, so it meets the same wall the library does on OpenBSD, where the
+ ## driver does not link libc into one and -z,defs then reads the whole of libc as undefined. Guarding
+ ## only the library left the library linking and all 595 plugins failing on abort. See the note beside
+ ## LIBRARY_LFLAGS_NATIVE for why -lc is not the answer.
++ifeq ($(ANDROID_NDK),1)
++LIBRARY_LFLAGS_NATIVE   += -Wl,-rpath,'$$ORIGIN'
++endif
+ ifneq ($(UNAME),OpenBSD)
+ LFLAGS_PLUGIN_NATIVE    += -Wl,-z,defs
+ endif
+@@ -1526,6 +1542,9 @@ LIBRARY_LFLAGS_NATIVE   += -Wl,-soname,$(HASHCAT_LIBRARY_NATIVE)
+ ## reason that has nothing to do with what the check is looking for. Naming -lc here to satisfy it
+ ## would put that dependency back on every platform, which is the thing OpenBSD is avoiding, so the
+ ## check is dropped on OpenBSD alone and kept everywhere it still means something.
++ifeq ($(ANDROID_NDK),1)
++LIBRARY_LFLAGS_NATIVE   += -Wl,-rpath,'$$ORIGIN'
++endif
+ ifneq ($(UNAME),OpenBSD)
+ LIBRARY_LFLAGS_NATIVE   += -Wl,-z,defs
+ endif
+diff --git i/src/bridges.c w/src/bridges.c
+index 36569f5..44a7ecd 100644
+--- i/src/bridges.c
++++ w/src/bridges.c
+@@ -26,6 +26,10 @@ int bridge_filename (const folder_config_t *folder_config, const char *bridge_na
+   #if defined (_WIN) || defined (__CYGWIN__)
+   return snprintf (out_buf, out_size, "%s/bridges/bridge_%s.dll", folder_config->plugins_dir, bridge_name);
+   #else
++  #if defined (__ANDROID__)
++  const int n = snprintf (out_buf, out_size, "%s/libhc_bridge_%s.so", folder_config->plugins_dir, bridge_name);
++  if ((n > 0) && (access (out_buf, R_OK) == 0)) return n;
++  #endif
+   return snprintf (out_buf, out_size, "%s/bridges/bridge_%s.so", folder_config->plugins_dir, bridge_name);
+   #endif
+ }
+diff --git i/src/ext_OpenCL.c w/src/ext_OpenCL.c
+index 44e52b8..b06779d 100644
+--- i/src/ext_OpenCL.c
++++ w/src/ext_OpenCL.c
+@@ -186,6 +186,10 @@ int ocl_init (void *hashcat_ctx)
+   ocl->lib = hc_dlopen ("libOpenCL.so");
+ 
+   if (ocl->lib == NULL) ocl->lib = hc_dlopen ("libOpenCL.so.1");
++  #if defined (__ANDROID__)
++  if (ocl->lib == NULL) ocl->lib = hc_dlopen ("/vendor/lib64/libOpenCL.so");
++  if (ocl->lib == NULL) ocl->lib = hc_dlopen ("/system/vendor/lib64/libOpenCL.so");
++  #endif
+   #endif
+ 
+   if (ocl->lib == NULL) return -1;
+diff --git i/src/ext_iconv.c w/src/ext_iconv.c
+index 8a6dd8f..abc527a 100644
+--- i/src/ext_iconv.c
++++ w/src/ext_iconv.c
+@@ -540,6 +540,9 @@ void hc_iconv_shutdown (void)
+   memset (&iconv_lib, 0, sizeof (iconv_lib));
+ 
+   iconv_ready = false;
++
++  static const hc_once_t fresh = HC_ONCE_INIT;
++  iconv_once = fresh;
+ }
+ 
+ const hc_iconv_lib_t *hc_iconv (void)
+diff --git i/src/ext_lzma.c w/src/ext_lzma.c
+index bcdef40..ccd564e 100644
+--- i/src/ext_lzma.c
++++ w/src/ext_lzma.c
+@@ -21,6 +21,7 @@ static const char *const LZMA_SONAMES[] =
+   "/usr/local/lib/liblzma.5.dylib",
+   "liblzma.dylib",
+   #else
++  "libhc_lzma.so",
+   "liblzma.so.5",
+   "liblzma.so",
+   #endif
+@@ -98,6 +99,9 @@ void hc_lzma_shutdown (void)
+   memset (&lzma_lib, 0, sizeof (lzma_lib));
+ 
+   lzma_ready = false;
++
++  static const hc_once_t fresh = HC_ONCE_INIT;
++  lzma_once = fresh;
+ }
+ 
+ const hc_lzma_lib_t *hc_lzma (void)
+diff --git i/src/ext_zlib.c w/src/ext_zlib.c
+index 943b2ec..b44e9ac 100644
+--- i/src/ext_zlib.c
++++ w/src/ext_zlib.c
+@@ -136,6 +136,9 @@ void hc_zlib_shutdown (void)
+   memset (&zlib_lib, 0, sizeof (zlib_lib));
+ 
+   zlib_ready = false;
++
++  static const hc_once_t fresh = HC_ONCE_INIT;
++  zlib_once = fresh;
+ }
+ 
+ const hc_zlib_lib_t *hc_zlib (void)
+diff --git i/src/ext_zstd.c w/src/ext_zstd.c
+index 1673dcf..15e18ac 100644
+--- i/src/ext_zstd.c
++++ w/src/ext_zstd.c
+@@ -86,6 +86,9 @@ void hc_zstd_shutdown (void)
+   memset (&zstd_lib, 0, sizeof (zstd_lib));
+ 
+   zstd_ready = false;
++
++  static const hc_once_t fresh = HC_ONCE_INIT;
++  zstd_once = fresh;
+ }
+ 
+ const hc_zstd_lib_t *hc_zstd (void)
+diff --git i/src/folder.c w/src/folder.c
+index 60a8058..6c3006a 100644
+--- i/src/folder.c
++++ w/src/folder.c
+@@ -30,6 +30,19 @@
+ 
+ static int get_exec_path (char *exec_path, const size_t exec_path_sz)
+ {
++  #if defined (__ANDROID__)
++
++  const char *env_exec = getenv ("HASHCAT_EXEC_PATH");
++
++  if ((env_exec != NULL) && (env_exec[0] != 0))
++  {
++    snprintf (exec_path, exec_path_sz, "%s", env_exec);
++
++    return 0;
++  }
++
++  #endif
++
+   #if defined (__linux__) || defined (__CYGWIN__)
+ 
+   char *tmp = NULL;
+@@ -627,7 +640,16 @@ int folder_early_dirs (const folder_request_t *folder_request, MAYBE_UNUSED cons
+ 
+   if ((installed == true) || (profile_path != NULL))
+   {
+-    *shared_dir = ((installed == true) && (shared_folder != NULL)) ? hcstrdup (shared_folder) : hcstrdup (install_dir);
++    const char *env_shared_early = getenv ("HASHCAT_SHARED_DIR");
++
++    if ((env_shared_early != NULL) && (env_shared_early[0] != 0))
++    {
++      *shared_dir = hcstrdup (env_shared_early);
++    }
++    else
++    {
++      *shared_dir = ((installed == true) && (shared_folder != NULL)) ? hcstrdup (shared_folder) : hcstrdup (install_dir);
++    }
+ 
+     // the plugins folder of an installed copy is its own tree, and --plugins-dir names it directly
+ 
+@@ -635,6 +657,10 @@ int folder_early_dirs (const folder_request_t *folder_request, MAYBE_UNUSED cons
+     {
+       *plugins_dir = hcstrdup (plugins_path);
+     }
++    else if ((env_shared_early != NULL) && (env_shared_early[0] != 0))
++    {
++      *plugins_dir = hcstrdup (*shared_dir);
++    }
+     else if ((installed == true) && (plugins_folder != NULL))
+     {
+       *plugins_dir = hcstrdup (plugins_folder);
+@@ -712,6 +738,20 @@ int folder_early_dirs (const folder_request_t *folder_request, MAYBE_UNUSED cons
+     hc_asprintf (cache_dir, "%s/%s", cache_root, CACHE_FOLDER);
+   }
+ 
++  const char *env_shared_early = getenv ("HASHCAT_SHARED_DIR");
++
++  if ((env_shared_early != NULL) && (env_shared_early[0] != 0))
++  {
++    hcfree (*shared_dir);
++    *shared_dir = hcstrdup (env_shared_early);
++
++    if (plugins_path == NULL)
++    {
++      hcfree (*plugins_dir);
++      *plugins_dir = hcstrdup (env_shared_early);
++    }
++  }
++
+   hcfree (install_dir);
+ 
+   return 0;
+@@ -913,6 +953,14 @@ int folder_config_init (hashcat_ctx_t *hashcat_ctx, MAYBE_UNUSED const char *ins
+ 
+     shared_dir = (installed == true) ? hcstrdup (shared_folder) : hcstrdup (install_dir);
+ 
++    const char *env_shared = getenv ("HASHCAT_SHARED_DIR");
++
++    if ((env_shared != NULL) && (env_shared[0] != 0))
++    {
++      hcfree (shared_dir);
++      shared_dir = hcstrdup (env_shared);
++    }
++
+     // an installed copy keeps its plugins in the plugins folder the build named, everywhere else they
+     // stay beside the shared files, and --plugins-dir overrides both
+ 
+@@ -939,9 +987,12 @@ int folder_config_init (hashcat_ctx_t *hashcat_ctx, MAYBE_UNUSED const char *ins
+     profile_dir = install_dir;
+     cache_dir   = install_dir;
+     session_dir = install_dir;
+-    shared_dir  = install_dir;
+ 
+-    plugins_dir = (user_options->plugins_dir != NULL) ? hcstrdup (user_options->plugins_dir) : install_dir;
++    const char *env_shared = getenv ("HASHCAT_SHARED_DIR");
++
++    shared_dir  = ((env_shared != NULL) && (env_shared[0] != 0)) ? hcstrdup (env_shared) : install_dir;
++
++    plugins_dir = (user_options->plugins_dir != NULL) ? hcstrdup (user_options->plugins_dir) : ((env_shared != NULL) && (env_shared[0] != 0)) ? hcstrdup (shared_dir) : install_dir;
+   }
+ 
+   hcfree (resolved_install_folder);
+diff --git i/src/generic.c w/src/generic.c
+index 96d58e2..1e69231 100644
+--- i/src/generic.c
++++ w/src/generic.c
+@@ -54,6 +54,10 @@ int generic_filename (const folder_config_t *folder_config, const char *plugin_n
+   #if defined (_WIN) || defined (__CYGWIN__)
+   return snprintf (out_buf, out_size, "%s/feeds/%s%s.dll", folder_config->plugins_dir, prefix, plugin_name);
+   #else
++  #if defined (__ANDROID__)
++  const int n = snprintf (out_buf, out_size, "%s/libhc_%s%s.so", folder_config->plugins_dir, prefix, plugin_name);
++  if ((n > 0) && (access (out_buf, R_OK) == 0)) return n;
++  #endif
+   return snprintf (out_buf, out_size, "%s/feeds/%s%s.so", folder_config->plugins_dir, prefix, plugin_name);
+   #endif
+ }
+diff --git i/src/interface.c w/src/interface.c
+index fbe75ed..1e9d2d9 100644
+--- i/src/interface.c
++++ w/src/interface.c
+@@ -31,6 +31,10 @@ int module_filename (const folder_config_t *folder_config, const int hash_mode,
+   #if defined (_WIN) || defined (__CYGWIN__)
+   return snprintf (out_buf, out_size, "%s/modules/module_%05d.dll", folder_config->plugins_dir, hash_mode);
+   #else
++  #if defined (__ANDROID__)
++  const int n = snprintf (out_buf, out_size, "%s/libhc_mod_%05d.so", folder_config->plugins_dir, hash_mode);
++  if ((n > 0) && (access (out_buf, R_OK) == 0)) return n;
++  #endif
+   return snprintf (out_buf, out_size, "%s/modules/module_%05d.so", folder_config->plugins_dir, hash_mode);
+   #endif
+ }
+diff --git i/src/module_options.c w/src/module_options.c
+index 80b9621..8870a2f 100644
+--- i/src/module_options.c
++++ w/src/module_options.c
+@@ -384,9 +384,18 @@ static int module_file_mode (const folder_config_t *folder_config, const char *p
+ 
+   static const char prefix[] = "module_";
+ 
+-  const size_t prefix_len = strlen (prefix);
++  size_t prefix_len = strlen (prefix);
+ 
+-  if (strncmp (base, prefix, prefix_len) != 0) return -1;
++  if (strncmp (base, prefix, prefix_len) != 0)
++  {
++    #if defined (__ANDROID__)
++    static const char prefix_flat[] = "libhc_mod_";
++    prefix_len = strlen (prefix_flat);
++    if (strncmp (base, prefix_flat, prefix_len) != 0) return -1;
++    #else
++    return -1;
++    #endif
++  }
+ 
+   u32 mode = 0;
+ 
+@@ -589,7 +598,18 @@ int module_options_init (hashcat_ctx_t *hashcat_ctx, const char *install_folder,
+ 
+   hc_asprintf (&modules_dir, "%s/modules", plugins_dir);
+ 
+-  char **files = scan_directory (modules_dir);
++  char **files = NULL;
++
++  if (hc_path_is_directory (modules_dir) == true)
++  {
++    files = scan_directory (modules_dir);
++  }
++  #if defined (__ANDROID__)
++  else
++  {
++    files = scan_directory (plugins_dir);
++  }
++  #endif
+ 
+   hcfree (modules_dir);
+ 
